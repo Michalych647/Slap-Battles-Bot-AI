@@ -1,0 +1,542 @@
+if getgenv().BSF then
+    return
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+local Portal = workspace.Lobby.Teleport1
+local Reset = LocalPlayer.Reset
+
+local Grass = workspace.Arena["main island"].Grass
+local ZeroPosition = Grass.Position
+local BotSpeed = 21
+local Random = math.random
+local Wait = task.wait
+local Abs = math.abs
+
+local IsRagdolled = false
+local CurrentTarget = nil
+
+local MicroJumpCooldown = false
+local WanderAngle = 0
+local StrafeDirection = 1
+local LastStrafeTime = 0
+
+local BaitCooldown = false
+local BaitUsedOnTarget = {}
+local ActiveBaitConnections = {}
+
+local PreferredRadius = 10
+local BaitRadius = 15
+
+local function Stroke(Element, Thickness, ApplyStrokeMode, Transparency)
+    local S = Instance.new("UIStroke", Element)
+    S.Thickness = Thickness
+    S.LineJoinMode = Enum.LineJoinMode.Round
+    S.ApplyStrokeMode = ApplyStrokeMode
+    S.Transparency = Transparency or 0
+end
+
+local UI = LocalPlayer.PlayerGui:FindFirstChild("Bot Slap Farm UI") or Instance.new("ScreenGui", LocalPlayer.PlayerGui)
+UI.Name = "Bot Slap Farm UI"
+UI.IgnoreGuiInset = true
+UI:ClearAllChildren()
+local Frame = Instance.new("ImageLabel", UI)
+Frame.Image = "rbxassetid://17184675278"
+Frame.AnchorPoint = Vector2.new(0.5, 0.5)
+Frame.Position = UDim2.new(0.5, 0, 1.55, 0)
+Frame.Size = UDim2.new(0.5, 0, 0.5, 0)
+Frame.BackgroundTransparency = 1
+
+local Start = Instance.new("TextButton", Frame)
+Start.AnchorPoint = Vector2.new(0.5, 0.5)
+Start.Position = UDim2.new(0.5, 0, 0.5, 0)
+Start.Size = UDim2.new(0.75, 0, 0.15, 0)
+Start.BackgroundColor3 = Color3.fromRGB(75, 218, 52)
+Start.Font = Enum.Font.FredokaOne
+Start.TextColor3 = Color3.fromRGB(254, 254, 254)
+Start.TextSize = 60
+Start.Text = "Start Farming!"
+Start.MouseButton1Click:Connect(function()
+    getgenv().BSF = true
+end)
+Start.TouchTap:Connect(function()
+    getgenv().BSF = true
+end)
+Stroke(Start, 2, Enum.ApplyStrokeMode.Contextual)
+Stroke(Start, 6, Enum.ApplyStrokeMode.Border)
+local Corner = Instance.new("UICorner", Start)
+Corner.CornerRadius = UDim.new(0, 8)
+TweenService:Create(Frame, TweenInfo.new(1.5, Enum.EasingStyle.Quart, Enum.EasingDirection.InOut), {Position = UDim2.new(0.5, 0, 0.5, 0)}):Play()
+
+repeat
+    Wait(0.05)
+until getgenv().BSF
+TweenService:Create(Frame, TweenInfo.new(1.5, Enum.EasingStyle.Quart, Enum.EasingDirection.InOut), {Position = UDim2.new(0.5, 0, 1.55, 0)}):Play()
+
+local LocalHumanoid
+
+local function SetupRagdollDetection(Character)
+    RunService.RenderStepped:Connect(function()
+        if not Character.Parent then return end
+        local ragdolled = Character:FindFirstChild("Ragdolled")
+        if ragdolled and ragdolled.Value == true then
+            IsRagdolled = true
+        else
+            IsRagdolled = false
+        end
+    end)
+end
+
+local function CharacterLoaded(Character)
+    local Humanoid = Character:WaitForChild("Humanoid", 10)
+    LocalHumanoid = Humanoid
+    Humanoid.AutomaticScalingEnabled = false
+    Humanoid.HipHeight = 0.1
+    local Support = Instance.new("BodyPosition", Humanoid.RootPart)
+    Support.Position = ZeroPosition
+    Support.MaxForce = Vector3.new(200, 0, 200)
+    Support.Name = "Bot Support"
+    IsRagdolled = false
+    SetupRagdollDetection(Character)
+end
+
+if LocalPlayer.Character then
+    CharacterLoaded(LocalPlayer.Character)
+end
+
+LocalPlayer.CharacterAdded:Connect(CharacterLoaded)
+
+local function ReturnValidVector3Unit(Vector)
+    if Vector.Magnitude == 0 then
+        return Vector3.zero
+    end
+    return Vector.Unit
+end
+
+local RoamRange = 120
+
+local function IsPlayerValid(Player)
+    if not Player or not Player.Character then return false end
+    local Character = Player.Character
+    local Humanoid = Character:FindFirstChildWhichIsA("Humanoid")
+    if not Humanoid or Humanoid.Health <= 0 then return false end
+    local Root = Humanoid.RootPart
+    if not Root then return false end
+    local InMap = (Root.Position - ZeroPosition).Magnitude < RoamRange
+    local InLobby = Character:FindFirstChild("InLobby")
+    local Rock = Character:FindFirstChild("rock")
+    local Reverse = Character:FindFirstChild("Reversed")
+    local Skull = Character:FindFirstChild("Skull")
+    local Counter = Character:FindFirstChild("Counterd")
+    local Steve = Character:FindFirstChild("stevebody")
+    local TestPart = Character:FindFirstChild("Torso") or Character:FindFirstChild("UpperTorso")
+    local Visible = Character:FindFirstChild("CarKeysCar") or (TestPart and TestPart.Transparency == 0)
+    local BuddyBox = Character:FindFirstChild("Head") and Character.Head:FindFirstChild("BuddyBox")
+    local Ragdolled = Character:FindFirstChild("FakePart Right Arm")
+    return InMap and not InLobby and not Rock and not Reverse and not Skull and not Counter and not Steve and Visible and not BuddyBox and not Ragdolled
+end
+
+local function GetAllValidPlayers()
+    local list = {}
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= LocalPlayer and LocalPlayer:IsFriendsWith(v.UserId) == false and IsPlayerValid(v) then
+            table.insert(list, v)
+        end
+    end
+    return list
+end
+
+local function GetClosestPlayer()
+    local MinimumDistance = 512
+    local ClosestPlayer
+    local LocalRoot = LocalHumanoid.RootPart
+    local Ping = LocalPlayer:GetNetworkPing() * 1.1
+    local TempAmp = Ping * 21
+    local SelfAmp = Ping * BotSpeed
+    for _, v in ipairs(Players:GetPlayers()) do
+        local Character = v.Character
+        if v ~= LocalPlayer and Character and LocalPlayer:IsFriendsWith(v.UserId) == false then
+            local Humanoid = Character:FindFirstChildWhichIsA("Humanoid")
+            if Humanoid then
+                local Root = Humanoid.RootPart or Character:WaitForChild("Head", 1)
+                local RootPosition = Root.Position + ReturnValidVector3Unit(Root.AssemblyLinearVelocity) * TempAmp
+                local VisionPosition = LocalRoot.Position - ReturnValidVector3Unit(LocalRoot.AssemblyLinearVelocity) * SelfAmp
+                local AppropiateHeight = Abs(VisionPosition.Y - RootPosition.Y) < 10
+                local Distance = (VisionPosition - Root.Position).Magnitude
+                local Valid = IsPlayerValid(v)
+                local Approved = Valid and AppropiateHeight and Distance < MinimumDistance
+                if Approved then
+                    MinimumDistance = Distance
+                    ClosestPlayer = v
+                end
+            end
+        end
+    end
+    return ClosestPlayer, MinimumDistance
+end
+
+local function GetPingAdjustedSpeed()
+    local ping = LocalPlayer:GetNetworkPing()
+    local bonus = math.clamp(ping * 8, 0, 6)
+    return 21 + bonus
+end
+
+local function RestoreHead(TargetPlayer)
+    if TargetPlayer and TargetPlayer.Character then
+        local Head = TargetPlayer.Character:FindFirstChild("Head")
+        if Head then
+            local OriginalSize = Head:GetAttribute("OriginalSize")
+            if OriginalSize then
+                Head.Size = OriginalSize
+            else
+                Head.Size = Vector3.new(1.2, 1, 1)
+            end
+            Head.Transparency = Head:GetAttribute("OriginalTransparency") or 0
+            Head.Color = Head:GetAttribute("OriginalColor") or Head.Color
+            Head.Material = Head:GetAttribute("OriginalMaterial") or Enum.Material.Plastic
+            Head.CanCollide = Head:GetAttribute("OriginalCanCollide") or true
+            Head.Massless = Head:GetAttribute("OriginalMassless") or false
+        end
+    end
+end
+
+local function ExpandHead(TargetPlayer)
+    if TargetPlayer and TargetPlayer.Character then
+        local Head = TargetPlayer.Character:FindFirstChild("Head")
+        if Head then
+            if not Head:GetAttribute("OriginalSize") then
+                Head:SetAttribute("OriginalSize", Head.Size)
+                Head:SetAttribute("OriginalTransparency", Head.Transparency)
+                Head:SetAttribute("OriginalColor", Head.Color)
+                Head:SetAttribute("OriginalMaterial", Head.Material)
+                Head:SetAttribute("OriginalCanCollide", Head.CanCollide)
+                Head:SetAttribute("OriginalMassless", Head.Massless)
+            end
+            Head.Size = Vector3.new(15, 15, 15)
+            Head.Transparency = 0.9
+            Head.Color = Color3.fromRGB(255, 255, 255)
+            Head.Material = Enum.Material.Plastic
+            Head.CanCollide = false
+            Head.Massless = true
+        end
+    end
+end
+
+local function FaceTarget(TargetPosition)
+    local Character = LocalPlayer.Character
+    if not Character then return end
+    local Root = LocalHumanoid and LocalHumanoid.RootPart
+    if not Root then return end
+    local direction = (TargetPosition - Root.Position) * Vector3.new(1, 0, 1)
+    if direction.Magnitude < 0.1 then return end
+    local targetCFrame = CFrame.lookAt(Root.Position, Root.Position + direction)
+    Root.CFrame = Root.CFrame:Lerp(targetCFrame, 0.25)
+end
+
+local function IsTargetFacingBot(TargetRoot)
+    local LocalRoot = LocalHumanoid and LocalHumanoid.RootPart
+    if not LocalRoot or not TargetRoot then return false end
+    local toBot = (LocalRoot.Position - TargetRoot.Position) * Vector3.new(1, 0, 1)
+    if toBot.Magnitude < 0.1 then return true end
+    local targetLook = TargetRoot.CFrame.LookVector * Vector3.new(1, 0, 1)
+    local dot = toBot.Unit:Dot(targetLook.Unit)
+    return dot > 0.6
+end
+
+local function IsTargetHigher(TargetRoot)
+    local LocalRoot = LocalHumanoid and LocalHumanoid.RootPart
+    if not LocalRoot or not TargetRoot then return false end
+    return (TargetRoot.Position.Y - LocalRoot.Position.Y) > 2.5
+end
+
+local function ShouldDoMicroJump(Distance)
+    if Distance < 22 and Distance > 10 and not MicroJumpCooldown then
+        if Random(1, 100) < 40 then
+            MicroJumpCooldown = true
+            task.delay(Random(8, 20) * 0.1, function()
+                MicroJumpCooldown = false
+            end)
+            return true
+        end
+    end
+    return false
+end
+
+local function GetRadiusMoveTarget(TargetRoot, currentDist)
+    local LocalRoot = LocalHumanoid.RootPart
+    local now = tick()
+
+    local toTarget = (TargetRoot.Position - LocalRoot.Position) * Vector3.new(1, 0, 1)
+    if toTarget.Magnitude < 0.1 then return LocalRoot.Position end
+    local toTargetUnit = toTarget.Unit
+    local rightVec = Vector3.new(-toTargetUnit.Z, 0, toTargetUnit.X)
+
+    if now - LastStrafeTime > Random(3, 10) * 0.1 then
+        StrafeDirection = StrafeDirection * -1
+        LastStrafeTime = now
+    end
+
+    local jitterX = Random(-5, 5) * 0.03
+    local jitterZ = Random(-5, 5) * 0.03
+
+    if currentDist < PreferredRadius - 1 then
+        local backDir = -toTargetUnit
+        return LocalRoot.Position + backDir * 2 + Vector3.new(jitterX, 0, jitterZ)
+    elseif currentDist > PreferredRadius + 3 then
+        local strafeStrength = 0.3 * StrafeDirection
+        local moveDir = (toTargetUnit * 0.85 + rightVec * strafeStrength)
+        if moveDir.Magnitude > 0 then moveDir = moveDir.Unit end
+        return LocalRoot.Position + moveDir * math.max((currentDist - PreferredRadius) * 0.6, 3) + Vector3.new(jitterX, 0, jitterZ)
+    else
+        local strafeStrength = 0.7 * StrafeDirection
+        local moveDir = (rightVec * strafeStrength + toTargetUnit * 0.1)
+        if moveDir.Magnitude > 0 then moveDir = moveDir.Unit end
+        return LocalRoot.Position + moveDir * 4 + Vector3.new(jitterX, 0, jitterZ)
+    end
+end
+
+local function SetupBait(TargetPlayer)
+    for _, conn in ipairs(ActiveBaitConnections) do
+        conn:Disconnect()
+    end
+    ActiveBaitConnections = {}
+
+    if not TargetPlayer then return end
+
+    local targetId = TargetPlayer.UserId
+    BaitUsedOnTarget[targetId] = false
+
+    local baitLoop
+    baitLoop = RunService.RenderStepped:Connect(function()
+        if not TargetPlayer or not TargetPlayer.Character then return end
+        if BaitCooldown then return end
+        if not LocalHumanoid then return end
+        if BaitUsedOnTarget[targetId] then return end
+
+        local LocalRoot = LocalHumanoid.RootPart
+        local TargetHumanoid = TargetPlayer.Character:FindFirstChildWhichIsA("Humanoid")
+        if not TargetHumanoid then return end
+        local TargetRoot = TargetHumanoid.RootPart
+        if not TargetRoot then return end
+
+        local dist = (LocalRoot.Position - TargetRoot.Position).Magnitude
+
+        if dist <= BaitRadius and IsTargetFacingBot(TargetRoot) then
+            BaitCooldown = true
+            BaitUsedOnTarget[targetId] = true
+
+            local awayDir = (LocalRoot.Position - TargetRoot.Position) * Vector3.new(1, 0, 1)
+            if awayDir.Magnitude > 0.1 then awayDir = awayDir.Unit end
+
+            local backTarget = LocalRoot.Position + awayDir * 14
+
+            LocalHumanoid.Jump = true
+            LocalHumanoid:MoveTo(backTarget)
+
+            task.delay(0.35, function()
+                if not LocalHumanoid then return end
+                if not TargetRoot then return end
+
+                FaceTarget(TargetRoot.Position)
+
+                local forwardTarget = TargetRoot.Position
+                LocalHumanoid:MoveTo(forwardTarget)
+                LocalHumanoid.Jump = true
+
+                Wait(0.08)
+
+                local Character = LocalPlayer.Character
+                if Character then
+                    local Tool = Character:FindFirstChildWhichIsA("Tool")
+                    if Tool then
+                        Tool:Activate()
+                    end
+                end
+
+                task.delay(0.5, function()
+                    BaitCooldown = false
+                end)
+            end)
+        end
+    end)
+
+    table.insert(ActiveBaitConnections, baitLoop)
+end
+
+local SlapCooldown = false
+
+local function BehaviourLoop()
+    while true do
+        local AttackRange = 16 + Random(-3, 4)
+        local Character = LocalPlayer.Character
+        if LocalHumanoid then
+            if not Character:FindFirstChild("InLobby") then
+                local ClosestPlayer, ClosestDist = GetClosestPlayer()
+                local allValid = GetAllValidPlayers()
+                local onlyOneTarget = #allValid == 1
+
+                local chosenTarget
+                if CurrentTarget and IsPlayerValid(CurrentTarget) then
+                    local currentH = CurrentTarget.Character and CurrentTarget.Character:FindFirstChildWhichIsA("Humanoid")
+                    local currentR = currentH and currentH.RootPart
+                    if currentR then
+                        local currentDist = (LocalHumanoid.RootPart.Position - currentR.Position).Magnitude
+                        if ClosestPlayer and ClosestPlayer ~= CurrentTarget then
+                            if ClosestDist < currentDist - 5 then
+                                chosenTarget = ClosestPlayer
+                            else
+                                chosenTarget = CurrentTarget
+                            end
+                        else
+                            chosenTarget = CurrentTarget
+                        end
+                    else
+                        chosenTarget = ClosestPlayer
+                    end
+                else
+                    chosenTarget = ClosestPlayer
+                end
+
+                if CurrentTarget ~= chosenTarget then
+                    if CurrentTarget then
+                        RestoreHead(CurrentTarget)
+                    end
+                    SetupBait(chosenTarget)
+                end
+
+                CurrentTarget = chosenTarget
+
+                if CurrentTarget then
+                    ExpandHead(CurrentTarget)
+
+                    local TargetHumanoid = CurrentTarget.Character:FindFirstChildWhichIsA("Humanoid")
+                    local TargetRoot = TargetHumanoid.RootPart
+                    local currentDist = (LocalHumanoid.RootPart.Position - TargetRoot.Position).Magnitude
+
+                    if LocalHumanoid.Health > 0 then
+                        FaceTarget(TargetRoot.Position)
+
+                        if not BaitCooldown then
+                            local moveTarget
+                            if onlyOneTarget then
+                                if currentDist > AttackRange then
+                                    local toTarget = (TargetRoot.Position - LocalHumanoid.RootPart.Position) * Vector3.new(1, 0, 1)
+                                    if toTarget.Magnitude > 0.1 then
+                                        moveTarget = LocalHumanoid.RootPart.Position + toTarget.Unit * (currentDist - AttackRange + 2)
+                                    else
+                                        moveTarget = TargetRoot.Position
+                                    end
+                                else
+                                    moveTarget = GetRadiusMoveTarget(TargetRoot, currentDist)
+                                end
+                            else
+                                moveTarget = GetRadiusMoveTarget(TargetRoot, currentDist)
+                            end
+                            LocalHumanoid:MoveTo(moveTarget)
+                        end
+
+                        if currentDist < AttackRange and SlapCooldown == false and not IsRagdolled and not BaitCooldown then
+                            SlapCooldown = true
+
+                            LocalHumanoid.Jump = true
+                            Wait(0.05)
+
+                            local Tool = Character:FindFirstChildWhichIsA("Tool")
+                            if Tool then
+                                Tool:Activate()
+                            end
+
+                            if ShouldDoMicroJump(currentDist) then
+                                Wait(0.05)
+                                LocalHumanoid.Jump = true
+                            end
+
+                            local TRNG = Random(50, 75) * 0.01
+                            task.delay(TRNG, function()
+                                SlapCooldown = false
+                            end)
+                        end
+
+                        if IsTargetHigher(TargetRoot) and currentDist < 20 and not MicroJumpCooldown then
+                            MicroJumpCooldown = true
+                            LocalHumanoid.Jump = true
+                            task.delay(0.4, function()
+                                MicroJumpCooldown = false
+                            end)
+                        end
+                    end
+                else
+                    if Random(1, 100) < 5 then
+                        WanderAngle = WanderAngle + Random(-45, 45)
+                        local wanderRad = math.rad(WanderAngle)
+                        local wanderOffset = Vector3.new(math.cos(wanderRad) * Random(5, 20), 0, math.sin(wanderRad) * Random(5, 20))
+                        LocalHumanoid:MoveTo(ZeroPosition + wanderOffset)
+                    else
+                        LocalHumanoid:MoveTo(ZeroPosition)
+                    end
+                end
+            else
+                if CurrentTarget then
+                    RestoreHead(CurrentTarget)
+                    CurrentTarget = nil
+                end
+                for _, conn in ipairs(ActiveBaitConnections) do
+                    conn:Disconnect()
+                end
+                ActiveBaitConnections = {}
+                LocalHumanoid:MoveTo(Portal.Position)
+            end
+
+            BotSpeed = GetPingAdjustedSpeed()
+            local Speed = BotSpeed * 2 - math.clamp(LocalHumanoid.RootPart.AssemblyLinearVelocity.Magnitude, 0, BotSpeed)
+            LocalHumanoid.WalkSpeed = math.max(Speed, BotSpeed * 0.7)
+        end
+        RunService.RenderStepped:Wait()
+    end
+end
+
+Grass.Size *= Vector3.new(1, 1.05, 1.05)
+
+local Adaptation = 1.25
+
+local function AntiAbuseLoop()
+    while Wait(0.3) do
+        local Character = LocalPlayer.Character
+        if LocalHumanoid then
+            Wait(0.05)
+            if not Character:FindFirstChild("InLobby") then
+                for i, v in ipairs(Character:GetChildren()) do
+                    if v:IsA("BasePart") then
+                        v.CanTouch = false
+                    end
+                end
+                Wait(0.05)
+            end
+            local Root = LocalHumanoid.RootPart or Character:WaitForChild("Head", 1)
+            if LocalHumanoid.Sit then
+                LocalHumanoid.Sit = false
+            end
+            if Root.Position.Magnitude > 1536 or Root.Position.Y < -20 then
+                Reset:FireServer()
+                LocalHumanoid.Health = 0
+                Wait(1)
+            end
+            if LocalHumanoid.Health == 0 then
+                RoamRange /= Adaptation
+                Wait(3)
+                task.delay(60, function()
+                    RoamRange *= Adaptation
+                end)
+            end
+            if not Character:FindFirstChildWhichIsA("Tool") and LocalPlayer.Backpack:FindFirstChildWhichIsA("Tool") then
+                LocalPlayer.Backpack:FindFirstChildWhichIsA("Tool").Parent = Character
+            end
+        end
+    end
+end
+
+coroutine.resume(coroutine.create(BehaviourLoop))
+coroutine.resume(coroutine.create(AntiAbuseLoop))
